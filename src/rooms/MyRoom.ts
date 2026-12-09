@@ -95,6 +95,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   bids: number[] = [-1, -1, -1, -1];
   tricksWon: number[] = [0, 0, 0, 0];
   trick: { s: number; c: string }[] = [];
+  playedCards = new Set<string>(); // v118: every card already played in the live hand (to spot a card sent twice)
   turnSeat = -1;
   phase: "idle" | "bidding" | "playing" = "idle";
   turnClock: any = null;
@@ -165,8 +166,12 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
         this.lastDeal = message; this.roundLog = [];
         if (this.closeTimer) return; // match finished - no new game on this table
       }
+      // v118: a card that was ALREADY played in this hand and arrives again (a returning phone sending it twice) is dropped:
+      // it is not saved, not counted in the trick and not sent to the other phones, so nobody sees different centre cards.
+      let doubleCard = false;
+      try { doubleCard = this.watch(message) === false; } catch (e) { console.log(`[v11 WATCH] skipped: ${e}`); } // never breaks the relay
+      if (doubleCard) { console.log(`[v118 DOUBLE CARD] Room ${this.tableCode}: card ${message.v} for seat ${message.s} was already played - dropped`); return; }
       if (message && message.k !== "tq") this.roundLog.push(message);
-      try { this.watch(message); } catch (e) { console.log(`[v11 WATCH] skipped: ${e}`); } // never breaks the relay
       this.broadcast("net", message, { except: client });
     });
 
@@ -320,7 +325,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   }
 
   // ---- follow the live hand (nothing is sent to the phones from here) ----
-  watch(m: any) {
+  watch(m: any): boolean | void {
     if (!m || typeof m.k !== "string") return;
     const s = Number(m.s);
     if (m.k === "deal") {
@@ -330,6 +335,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       this.hands = [[], [], [], []];
       for (let i = 0; i < 52; i++) this.hands[(s + 1 + i) % 4].push(deck[i]);
       this.bids = [-1, -1, -1, -1]; this.blind = ["", "", "", ""]; this.tricksWon = [0, 0, 0, 0]; this.trick = []; this.spadesBroken = false;
+      this.playedCards = new Set<string>(); // v118
       this.dealer = s; this.readScores(String(m.v || "").split(";")[1]);
       if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
       this.phase = "bidding"; this.turnSeat = (s + 1) % 4;
@@ -340,7 +346,9 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       if (this.bids.every((b) => b >= 0)) this.phase = "playing"; // first lead = seat after dealer = same seat
     } else if (m.k === "card" && this.phase === "playing") {
       const c = String(m.v).toLowerCase(); const h = this.hands[s]; const i = h.indexOf(c);
+      if (this.playedCards.has(c) && i < 0) return false; // v118: this card is already on the table / won - a second copy is ignored
       if (i >= 0) h.splice(i, 1); else console.log(`[v11 WATCH] card ${c} not in server copy of seat ${s}`);
+      this.playedCards.add(c);
       this.trick.push({ s, c }); if (suitOf(c) === "s") this.spadesBroken = true;
       if (this.trick.length < 4) this.turnSeat = (s + 1) % 4;
       else {
