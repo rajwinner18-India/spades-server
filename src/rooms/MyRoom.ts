@@ -1,3 +1,4 @@
+// v119: PLAYER FLAGS - the server remembers each chair's country and sends it to everybody, so both screens show the same flags. Everything else = v118.
 // v117: SERVER AI LIKE A PERSON - no phone open: bots think 2-8 s; an away player keeps 2 full 15 s card turns, then 2-8 s until he is back.
 // v20d: the log now shows the time left for a returning player ([v20d TURN] / [v20d CLOCK KEPT]).
 // v20c: REAL-CLOCK TURNS - pausing never refills the 15-second bid or card timer.
@@ -24,7 +25,10 @@ interface PlayerSeat {
   away: boolean;    // phone call / app closed - AI plays his chair until he returns
   left?: boolean;   // pressed LEAVE TABLE - AI plays his chair to the end, he is still locked to this table
   rejoined?: boolean; // v19: this join is a return to his own chair
+  country?: string;   // v119: two-letter flag code (IN, US ...) chosen by the player
 }
+
+function cleanCountry(v: any): string { const s = String(v || "").toUpperCase().replace(/[^A-Z]/g, ""); return s.length === 2 ? s : ""; }
 
 const AWAY_TABLE_LIMIT_MS = 30 * 60 * 1000;   // everyone away for 30 minutes -> table closes
 const AFTER_WINNER_CLOSE_MS = 20 * 1000;      // table vanishes 20s after the winner celebration
@@ -114,7 +118,12 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   roster(): string {
     return this.seats.map((s) => (s ? (s.away ? "~" : "") + (s.name || "Player").replace(/[|~]/g, " ") : "")).join("|");
   }
+  // v119: "IN|RU||" - flag code of each chair (empty = none known)
+  flagsRoster(): string {
+    return this.seats.map((s) => (s && s.country ? s.country : "")).join("|");
+  }
   sendRoster() {
+    this.broadcast("flags", { c: this.flagsRoster() });
     this.broadcast("roster", { names: this.roster() });
   }
 
@@ -215,6 +224,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       seat.away = false;
       seat.left = false; // back in his own chair
       seat.name = playerName;
+      seat.country = cleanCountry(options.country) || seat.country || ""; // v119
       seat.rejoined = true;
       this.awayTurns[assignedSeat] = 0; // v117: he is back - the next time he leaves he gets 2 fresh full chances
       console.log(`[PLAYER BACK] ${playerName} -> Seat ${assignedSeat} in Room ${this.tableCode}`);
@@ -225,7 +235,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       if (assignedSeat < 0) throw new Error("TABLE FULL"); // chairs kept for away players are never given away
       this.seats[assignedSeat] = {
         sessionId: client.sessionId, seatIndex: assignedSeat, name: playerName, isBot: false,
-        avatarUrl: options.avatarUrl || "", coins: Number(options.coins) || 10000, uid, away: false, rejoined: false,
+        avatarUrl: options.avatarUrl || "", coins: Number(options.coins) || 10000, uid, away: false, rejoined: false, country: cleanCountry(options.country),
       };
       console.log(`[PLAYER SEATED] ${playerName} -> Seat ${assignedSeat} (Session: ${client.sessionId}) in Room ${this.tableCode}`);
     }
@@ -269,6 +279,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       targetScore: this.targetScore,
       stakeCoins: this.stakeCoins,
       names: this.roster(),
+      flags: this.flagsRoster(), // v119
       rejoined,
       // v20: whose turn it is and how many milliseconds are really left (-1 = no running turn)
       turnSeat: this.phase === "idle" ? -1 : this.turnSeat,
