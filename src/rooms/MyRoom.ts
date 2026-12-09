@@ -1,3 +1,4 @@
+// v120: LIVE HAND + TABLE DESIGN - the welcome message says if a hand is running (liveHand) and which table design the table was created with (tableIdx), so a returning host never deals over a live hand and every screen shows the same table. Everything else = v119.
 // v119: PLAYER FLAGS - the server remembers each chair's country and sends it to everybody, so both screens show the same flags. Everything else = v118.
 // v117: SERVER AI LIKE A PERSON - no phone open: bots think 2-8 s; an away player keeps 2 full 15 s card turns, then 2-8 s until he is back.
 // v20d: the log now shows the time left for a returning player ([v20d TURN] / [v20d CLOCK KEPT]).
@@ -110,6 +111,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   handNo = 1; soloScore = [0, 0, 0, 0]; soloBags = [0, 0, 0, 0]; teamScore = [0, 0]; teamBags = [0, 0];
   dealer = 0; partners = false; idleTimer: any = null;
 
+  tableIdx = -1;                        // v120: table design chosen by the creator (-1 = unknown)
   leavingOnPurpose = new Set<string>(); // sessions that pressed LEAVE TABLE / log out
   closeTimer: any = null;               // winner celebration -> close
   emptyTimer: any = null;               // everyone away -> close
@@ -133,6 +135,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     else this.tableCode = Math.floor(1000 + Math.random() * 9000).toString();
     if (options.targetScore) this.targetScore = Number(options.targetScore) || 200;
     if (options.stakeCoins) this.stakeCoins = Number(options.stakeCoins) || 500;
+    { const ti = Number(options.tableIdx); this.tableIdx = Number.isInteger(ti) && ti >= 0 && ti < 100 ? ti : -1; } // v120
 
     this.setMetadata({
       tableMode: this.tableMode,
@@ -280,6 +283,8 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       stakeCoins: this.stakeCoins,
       names: this.roster(),
       flags: this.flagsRoster(), // v119
+      liveHand: this.lastDeal && this.phase !== "idle" ? 1 : 0, // v120: is a hand running right now (idle = between hands)
+      tableIdx: this.tableIdx, // v120
       rejoined,
       // v20: whose turn it is and how many milliseconds are really left (-1 = no running turn)
       turnSeat: this.phase === "idle" ? -1 : this.turnSeat,
