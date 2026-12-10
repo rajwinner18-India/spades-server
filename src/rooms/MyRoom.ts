@@ -1,3 +1,5 @@
+// v122: WAITING CLOCK - every friend table waits 15 minutes for players; the host can add 5 minutes (EXTEND); when the time is over before the game starts the table is dissolved (everyone is sent back, closing reason "waiting time over"). Everything else = v121.
+// v121: TABLE CREATION RULES - only the host can start a friend table (PLAY WITH AI / START THE GAME); if the host leaves before the game starts, the chair is freed and the next player who joined becomes host (everyone is told); a deal from anyone but the host is refused until the game has started. Everything else = v120.
 // v120: LIVE HAND + TABLE DESIGN - the welcome message says if a hand is running (liveHand) and which table design the table was created with (tableIdx), so a returning host never deals over a live hand and every screen shows the same table. Everything else = v119.
 // v119: PLAYER FLAGS - the server remembers each chair's country and sends it to everybody, so both screens show the same flags. Everything else = v118.
 // v117: SERVER AI LIKE A PERSON - no phone open: bots think 2-8 s; an away player keeps 2 full 15 s card turns, then 2-8 s until he is back.
@@ -31,6 +33,8 @@ interface PlayerSeat {
 
 function cleanCountry(v: any): string { const s = String(v || "").toUpperCase().replace(/[^A-Z]/g, ""); return s.length === 2 ? s : ""; }
 
+const WAIT_START_MS = 15 * 60 * 1000;    // v122: a new friend table waits this long for players
+const WAIT_EXTEND_MS = 5 * 60 * 1000;    // v122: the host's EXTEND adds this much
 const AWAY_TABLE_LIMIT_MS = 30 * 60 * 1000;   // everyone away for 30 minutes -> table closes
 const AFTER_WINNER_CLOSE_MS = 20 * 1000;      // table vanishes 20s after the winner celebration
 
@@ -111,6 +115,37 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   handNo = 1; soloScore = [0, 0, 0, 0]; soloBags = [0, 0, 0, 0]; teamScore = [0, 0]; teamBags = [0, 0];
   dealer = 0; partners = false; idleTimer: any = null;
 
+  // v121: friend table (made with a 4-digit code) - who is the host, in what order the players joined, has the game started
+  friendTable = false; hostUid = ""; joinOrder: string[] = []; gameStarted = false; hostAwayTimer: any = null;
+  waitDeadline = 0; waitTimer: any = null; // v122: real time (ms) when the waiting time ends; timer that dissolves the table
+  waitLeftMs(): number { return this.friendTable && !this.gameStarted && this.waitDeadline > 0 ? Math.max(0, this.waitDeadline - Date.now()) : -1; }
+  sendWait() { if (this.friendTable) { try { this.broadcast("wait", { ms: this.waitLeftMs() }); } catch (e) {} } }
+  armWaitTimer() {
+    if (this.waitTimer) clearTimeout(this.waitTimer);
+    this.waitTimer = setTimeout(() => {
+      this.waitTimer = null;
+      if (this.gameStarted || this.closeTimer) return;
+      console.log(`[v122 WAIT OVER] Room ${this.tableCode}: nobody started the game in time - table dissolved`);
+      this.closeTable("waiting time over");
+    }, Math.max(1000, this.waitDeadline - Date.now()));
+  }
+  hostSeat(): number { return this.hostUid ? this.seats.findIndex((s) => s !== null && s.uid === this.hostUid) : -1; }
+  sendHost(why: string = "", name: string = "") {
+    if (!this.friendTable) return;
+    try { this.broadcast("host", { s: this.hostSeat(), why, name }); } catch (e) {}
+  }
+  // the next host = the player who joined first among those still at the table (connected players first)
+  pickNewHost(why: string) {
+    let pick = "";
+    for (const u of this.joinOrder) { const s = this.seats.find((x) => x !== null && x.uid === u && !x.left); if (s && !s.away) { pick = u; break; } }
+    if (!pick) for (const u of this.joinOrder) { const s = this.seats.find((x) => x !== null && x.uid === u && !x.left); if (s) { pick = u; break; } }
+    if (!pick || pick === this.hostUid) return;
+    this.hostUid = pick;
+    const hs = this.hostSeat();
+    console.log(`[v121 HOST] Room ${this.tableCode}: new host is seat ${hs} (${hs >= 0 ? this.seats[hs]!.name : "?"}) - reason: ${why}`);
+    this.sendHost(why, hs >= 0 ? String(this.seats[hs]!.name || "Player") : "");
+  }
+
   tableIdx = -1;                        // v120: table design chosen by the creator (-1 = unknown)
   leavingOnPurpose = new Set<string>(); // sessions that pressed LEAVE TABLE / log out
   closeTimer: any = null;               // winner celebration -> close
@@ -127,6 +162,8 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   sendRoster() {
     this.broadcast("flags", { c: this.flagsRoster() });
     this.broadcast("roster", { names: this.roster() });
+    this.sendHost();
+    this.sendWait(); // v122
   }
 
   onCreate(options: any) {
@@ -147,7 +184,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     this.partners = options.format === "partners";
 
     // v19: a table made with a 4-digit code is PRIVATE - Quick Match can never put a stranger in it
-    if (options.tableCode && String(options.tableCode).length === 4) this.setPrivate(true);
+    if (options.tableCode && String(options.tableCode).length === 4) { this.setPrivate(true); this.friendTable = true; this.waitDeadline = Date.now() + WAIT_START_MS; this.armWaitTimer(); } // v121 / v122: 15 minutes to wait for players
     TABLE_CODES.set(this.tableCode, this.roomId);
 
     console.log(`[SPADES ROOM CREATED] ID: ${this.roomId} | Code: ${this.tableCode} | Mode: ${this.tableMode} | Stake: ${this.stakeCoins} | Private: ${!!options.tableCode}`);
@@ -169,6 +206,15 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
         return;
       }
       if (message && message.k === "deal") {
+        // v121: before the game starts only the HOST may deal - nobody else can start a friend table
+        if (this.friendTable && !this.gameStarted) {
+          const si = this.seats.findIndex((s) => s && s.sessionId === client.sessionId);
+          if (si < 0 || si !== this.hostSeat()) {
+            console.log(`[v121 DEAL REFUSED] Room ${this.tableCode}: seat ${si} is not the host (host is seat ${this.hostSeat()}) - game not started`);
+            try { client.send("host", { s: this.hostSeat(), why: "", name: "" }); } catch (e) {}
+            return;
+          }
+        }
         // a hand is still running and a player just came back -> his phone's new deal is refused (stops the re-deal)
         if (this.phase !== "idle" && Date.now() - this.lastReturnAt < 15000) {
           console.log(`[v15 DEAL REFUSED] Room ${this.tableCode}: hand still running, returning player keeps the live hand`);
@@ -176,6 +222,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
           return;
         }
         this.lastDeal = message; this.roundLog = [];
+        if (!this.gameStarted) { this.gameStarted = true; if (this.waitTimer) { clearTimeout(this.waitTimer); this.waitTimer = null; } this.sendWait(); } // v121 / v122: the game began - no more waiting clock
         if (this.closeTimer) return; // match finished - no new game on this table
       }
       // v118: a card that was ALREADY played in this hand and arrives again (a returning phone sending it twice) is dropped:
@@ -185,6 +232,17 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       if (doubleCard) { console.log(`[v118 DOUBLE CARD] Room ${this.tableCode}: card ${message.v} for seat ${message.s} was already played - dropped`); return; }
       if (message && message.k !== "tq") this.roundLog.push(message);
       this.broadcast("net", message, { except: client });
+    });
+
+    // v122: the HOST adds 5 minutes to the waiting time
+    this.onMessage("extend_wait", (client) => {
+      if (!this.friendTable || this.gameStarted || this.closeTimer) return;
+      const si = this.seats.findIndex((s) => s && s.sessionId === client.sessionId);
+      if (si < 0 || si !== this.hostSeat()) return; // only the host
+      this.waitDeadline = Math.max(this.waitDeadline, Date.now()) + WAIT_EXTEND_MS;
+      this.armWaitTimer();
+      console.log(`[v122 WAIT EXTENDED] Room ${this.tableCode}: +5 minutes, ${Math.round(this.waitLeftMs() / 1000)} s left`);
+      this.sendWait();
     });
 
     // player pressed LEAVE TABLE or logged out -> his chair is really freed
@@ -229,6 +287,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       seat.name = playerName;
       seat.country = cleanCountry(options.country) || seat.country || ""; // v119
       seat.rejoined = true;
+      if (this.hostAwayTimer && seat.uid === this.hostUid) { clearTimeout(this.hostAwayTimer); this.hostAwayTimer = null; } // v121: the host is back
       this.awayTurns[assignedSeat] = 0; // v117: he is back - the next time he leaves he gets 2 fresh full chances
       console.log(`[PLAYER BACK] ${playerName} -> Seat ${assignedSeat} in Room ${this.tableCode}`);
       this.lastReturnAt = Date.now();
@@ -241,6 +300,10 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
         avatarUrl: options.avatarUrl || "", coins: Number(options.coins) || 10000, uid, away: false, rejoined: false, country: cleanCountry(options.country),
       };
       console.log(`[PLAYER SEATED] ${playerName} -> Seat ${assignedSeat} (Session: ${client.sessionId}) in Room ${this.tableCode}`);
+      if (this.friendTable) { // v121: the first player (the creator) is the host; later players are in join order
+        this.joinOrder = this.joinOrder.filter((u) => u !== uid); this.joinOrder.push(uid);
+        if (!this.hostUid || this.hostSeat() < 0) this.hostUid = uid;
+      }
     }
     if (this.emptyTimer) { clearTimeout(this.emptyTimer); this.emptyTimer = null; }
     TABLE_LOCKS.set(uid, { roomId: this.roomId, code: this.tableCode });
@@ -285,6 +348,10 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       flags: this.flagsRoster(), // v119
       liveHand: this.lastDeal && this.phase !== "idle" ? 1 : 0, // v120: is a hand running right now (idle = between hands)
       tableIdx: this.tableIdx, // v120
+      friendTable: this.friendTable ? 1 : 0, // v121
+      waitLeftMs: this.waitLeftMs(), // v122
+      hostSeat: this.friendTable ? this.hostSeat() : -1, // v121
+      gameStarted: this.gameStarted ? 1 : 0, // v121
       rejoined,
       // v20: whose turn it is and how many milliseconds are really left (-1 = no running turn)
       turnSeat: this.phase === "idle" ? -1 : this.turnSeat,
@@ -309,7 +376,17 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     const onPurpose = this.leavingOnPurpose.delete(client.sessionId);
     const matchFinished = this.closeTimer !== null;
 
-    if (matchFinished) {
+    const preStart = this.friendTable && !this.gameStarted && !matchFinished; // v121: friend table that has not started yet
+    if (preStart && onPurpose) {
+      // v121: LEAVE TABLE before the game starts -> the chair is really free; a host who leaves hands the table to the next player
+      console.log(`[v121 LEFT BEFORE START] Seat ${seatIdx} (${p.name}) left room ${this.tableCode} before the game started - chair freed`);
+      if (TABLE_LOCKS.get(p.uid)?.roomId === this.roomId) TABLE_LOCKS.delete(p.uid);
+      this.joinOrder = this.joinOrder.filter((u) => u !== p.uid);
+      const wasHost = p.uid === this.hostUid;
+      this.seats[seatIdx] = null;
+      this.broadcast("seat_vacated", { seatIndex: seatIdx });
+      if (wasHost) { this.hostUid = ""; this.pickNewHost("left"); }
+    } else if (matchFinished) {
       // match over -> chair and player are both free
       console.log(`[PLAYER LEFT] Seat ${seatIdx} (${p.name}) left finished room ${this.tableCode}`);
       if (TABLE_LOCKS.get(p.uid)?.roomId === this.roomId) TABLE_LOCKS.delete(p.uid);
@@ -323,6 +400,17 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       // call / app closed / network drop -> keep the chair, AI plays it
       console.log(`[PLAYER AWAY] Seat ${seatIdx} (${p.name}) - chair kept, AI plays in room ${this.tableCode}`);
       p.away = true;
+      // v121: a host who is away for 60 s before the game starts hands the table to the next connected player (he can still come back as a guest)
+      if (preStart && p.uid === this.hostUid) {
+        if (this.hostAwayTimer) clearTimeout(this.hostAwayTimer);
+        this.hostAwayTimer = setTimeout(() => {
+          this.hostAwayTimer = null;
+          const hs = this.hostSeat();
+          if (this.gameStarted || hs < 0 || !this.seats[hs]!.away) return;
+          this.pickNewHost("away");
+          this.sendRoster();
+        }, 60000);
+      }
     }
     this.sendRoster();
     if (!this.seats.some((s) => s && !s.away)) this.keepClockForServer(); // last phone closed -> the server clock takes over (v20b: with the SAME deadline, never a fresh 15 seconds)
@@ -520,6 +608,8 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   }
 
   closeTable(why: string) {
+    if (this.waitTimer) { clearTimeout(this.waitTimer); this.waitTimer = null; } // v122
+    if (this.hostAwayTimer) { clearTimeout(this.hostAwayTimer); this.hostAwayTimer = null; }
     console.log(`[TABLE CLOSED] Room ${this.tableCode}: ${why}`);
     this.releaseLocks(); // everyone from this table may play elsewhere now
     try { this.broadcast("table_closed", { why }); } catch (e) {}
