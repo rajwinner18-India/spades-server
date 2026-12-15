@@ -1,3 +1,4 @@
+// v123: FASTER TURNS - the server clock now matches the phones: bid 10 s, first card of a trick 8 s, the other three cards 6 s (was 15 s for everything). The server only plays by itself when no phone is open, and it tells a returning player how much of the running turn is left. Everything else = v122.
 // v122: WAITING CLOCK - every friend table waits 15 minutes for players; the host can add 5 minutes (EXTEND); when the time is over before the game starts the table is dissolved (everyone is sent back, closing reason "waiting time over"). Everything else = v121.
 // v121: TABLE CREATION RULES - only the host can start a friend table (PLAY WITH AI / START THE GAME); if the host leaves before the game starts, the chair is freed and the next player who joined becomes host (everyone is told); a deal from anyone but the host is refused until the game has started. Everything else = v120.
 // v120: LIVE HAND + TABLE DESIGN - the welcome message says if a hand is running (liveHand) and which table design the table was created with (tableIdx), so a returning host never deals over a live hand and every screen shows the same table. Everything else = v119.
@@ -79,7 +80,10 @@ const rankOf = (c: string) => RANKS.indexOf(c.substring(0, c.length - 1));
 const TABLE_LOCKS = new Map<string, { roomId: string; code: string }>();
 // v19: 4-digit code -> room id (private tables are found through this list)
 export const TABLE_CODES = new Map<string, string>();
-const TURN_CLOCK_MS = Number(process.env.SAM_TURN_MS) || 15 * 1000;
+const BID_CLOCK_MS = 10 * 1000; // v123: bid turn (same as the phones)
+const LEAD_CLOCK_MS = 8 * 1000; // v123: first card of a trick (same as the phones)
+const FOLLOW_CLOCK_MS = 6 * 1000; // v123: the other three cards of a trick (same as the phones)
+const TURN_CLOCK_MS = BID_CLOCK_MS; // v123: a returning player's first bid never gets more than the bid clock
 
 export class MyRoom extends Room<{ state: MyRoomState }> {
   maxClients = 4;
@@ -478,7 +482,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     // v20: the very first bid also covers the deal animation + blind choice on the phones (about 20 seconds more)
     const firstBid = this.phase === "bidding" && this.bids.every((b) => b < 0);
     // v20c: ONE clock - the deadline told to phones and the server's own timer are the same length
-    let duration = firstBid ? 10000 + TURN_CLOCK_MS : TURN_CLOCK_MS;
+    let duration = firstBid ? 10000 + 15000 : (this.phase === "playing" ? (this.trick.length === 0 ? LEAD_CLOCK_MS : FOLLOW_CLOCK_MS) : BID_CLOCK_MS); // v123: first bid keeps its 25 s (deal animation + blind choice); then bid 10 s, first card 8 s, other cards 6 s
     // v117: when no phone is open the SERVER plays like a person: an empty (bot) chair thinks 2-8 seconds,
     // and a player who is away keeps his full 15 seconds for 2 card turns, then the server plays his chair in 2-8 seconds too
     if (!this.seats.some((x) => x && !x.away)) {
