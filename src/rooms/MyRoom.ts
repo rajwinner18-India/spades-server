@@ -1,3 +1,4 @@
+// v124: SOLD PRIVATE TABLES - a table can belong to a buyer (ownedNo). You can only sit down with a one-time ticket the server gave after a login check (owner = ENTER MY TABLE, friend = number + password, or an invite YES). A sold table never dissolves: when the match ends or everybody leaves it is reset and stays open. The owner is always the host. Everything else = v123.
 // v123: FASTER TURNS - the server clock now matches the phones: bid 10 s, first card of a trick 8 s, the other three cards 6 s (was 15 s for everything). The server only plays by itself when no phone is open, and it tells a returning player how much of the running turn is left. Everything else = v122.
 // v122: WAITING CLOCK - every friend table waits 15 minutes for players; the host can add 5 minutes (EXTEND); when the time is over before the game starts the table is dissolved (everyone is sent back, closing reason "waiting time over"). Everything else = v121.
 // v121: TABLE CREATION RULES - only the host can start a friend table (PLAY WITH AI / START THE GAME); if the host leaves before the game starts, the chair is freed and the next player who joined becomes host (everyone is told); a deal from anyone but the host is refused until the game has started. Everything else = v120.
@@ -17,6 +18,7 @@
 // v12: TABLE LOCK (Zynga rules). v7-v11: keep my seat, unique names, watch-only server copy of the hand.
 import { Room, Client, CloseCode } from "colyseus";
 import { MyRoomState } from "./schema/MyRoomState.js";
+import { OWNED_ROOMS, takeTicket, verifyToken } from "../PrivateTables.js"; // v124
 
 interface PlayerSeat {
   sessionId: string;
@@ -80,6 +82,7 @@ const rankOf = (c: string) => RANKS.indexOf(c.substring(0, c.length - 1));
 const TABLE_LOCKS = new Map<string, { roomId: string; code: string }>();
 // v19: 4-digit code -> room id (private tables are found through this list)
 export const TABLE_CODES = new Map<string, string>();
+export function hasTableLock(uid: string): boolean { return TABLE_LOCKS.has(uid); } // v124
 const BID_CLOCK_MS = 10 * 1000; // v123: bid turn (same as the phones)
 const LEAD_CLOCK_MS = 8 * 1000; // v123: first card of a trick (same as the phones)
 const FOLLOW_CLOCK_MS = 6 * 1000; // v123: the other three cards of a trick (same as the phones)
@@ -150,6 +153,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     this.sendHost(why, hs >= 0 ? String(this.seats[hs]!.name || "Player") : "");
   }
 
+  ownedNo = ""; ownerUid = ""; // v124: sold table number and the buyer's login id ("" = an ordinary table)
   tableIdx = -1;                        // v120: table design chosen by the creator (-1 = unknown)
   leavingOnPurpose = new Set<string>(); // sessions that pressed LEAVE TABLE / log out
   closeTimer: any = null;               // winner celebration -> close
@@ -172,7 +176,9 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
 
   onCreate(options: any) {
     if (options.mode === "beat_and_laugh" || options.mode === "classic_pro") this.tableMode = options.mode;
-    if (options.tableCode && options.tableCode.length === 4) this.tableCode = options.tableCode;
+    if (options.ownedNo) { this.ownedNo = String(options.ownedNo); this.ownerUid = String(options.ownerUid || ""); } // v124
+    if (this.ownedNo) this.tableCode = "MINE"; // v124: never a 4-digit code, so JOIN TABLE by code can never find a sold table
+    else if (options.tableCode && options.tableCode.length === 4) this.tableCode = options.tableCode;
     else this.tableCode = Math.floor(1000 + Math.random() * 9000).toString();
     if (options.targetScore) this.targetScore = Number(options.targetScore) || 200;
     if (options.stakeCoins) this.stakeCoins = Number(options.stakeCoins) || 500;
@@ -189,7 +195,8 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
 
     // v19: a table made with a 4-digit code is PRIVATE - Quick Match can never put a stranger in it
     if (options.tableCode && String(options.tableCode).length === 4) { this.setPrivate(true); this.friendTable = true; this.waitDeadline = Date.now() + WAIT_START_MS; this.armWaitTimer(); } // v121 / v122: 15 minutes to wait for players
-    TABLE_CODES.set(this.tableCode, this.roomId);
+    if (this.ownedNo) { this.setPrivate(true); this.friendTable = true; OWNED_ROOMS.set(this.ownedNo, this.roomId); } // v124: private, no waiting clock, never dissolves
+    else TABLE_CODES.set(this.tableCode, this.roomId);
 
     console.log(`[SPADES ROOM CREATED] ID: ${this.roomId} | Code: ${this.tableCode} | Mode: ${this.tableMode} | Stake: ${this.stakeCoins} | Private: ${!!options.tableCode}`);
 
@@ -266,8 +273,23 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     });
   }
 
+  // v124: a sold table only lets in a player who holds a one-time ticket, or a returning player who proves his login
+  async onAuth(client: Client, options: any) {
+    if (!this.ownedNo) return true; // ordinary tables work exactly as before
+    const t = takeTicket(options && options.ticket);
+    if (t && t.roomId === this.roomId) return { uid: t.uid };
+    const v = await verifyToken(options && options.idToken);
+    if (v && this.seats.some((s) => s !== null && s.uid === v.uid)) return { uid: v.uid }; // back in his own chair after a call / network drop
+    throw new Error("NOT ALLOWED");
+  }
+
   onJoin(client: Client, options: any) {
-    const uid = String(options.uid || "") || "dev_" + client.sessionId; // every chair has an owner id
+    let uid = String(options.uid || "") || "dev_" + client.sessionId; // every chair has an owner id
+    if (this.ownedNo) { // v124: on a sold table the id comes from the login check, never from the phone
+      const au = (client as any).auth && (client as any).auth.uid;
+      if (!au) throw new Error("NOT ALLOWED");
+      uid = String(au);
+    }
     const playerName = String(options.name || `Player_${client.sessionId.substring(0, 4)}`);
 
     // v19: identity = uid ONLY. Names are display text and are not unique (Google / email names can match).
@@ -292,6 +314,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       seat.country = cleanCountry(options.country) || seat.country || ""; // v119
       seat.rejoined = true;
       if (this.hostAwayTimer && seat.uid === this.hostUid) { clearTimeout(this.hostAwayTimer); this.hostAwayTimer = null; } // v121: the host is back
+      if (this.ownedNo && uid === this.ownerUid && !this.gameStarted && this.hostUid !== uid) { this.hostUid = uid; this.sendHost("owner", String(seat.name || "Owner")); } // v124: the owner is always the host
       this.awayTurns[assignedSeat] = 0; // v117: he is back - the next time he leaves he gets 2 fresh full chances
       console.log(`[PLAYER BACK] ${playerName} -> Seat ${assignedSeat} in Room ${this.tableCode}`);
       this.lastReturnAt = Date.now();
@@ -306,7 +329,8 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       console.log(`[PLAYER SEATED] ${playerName} -> Seat ${assignedSeat} (Session: ${client.sessionId}) in Room ${this.tableCode}`);
       if (this.friendTable) { // v121: the first player (the creator) is the host; later players are in join order
         this.joinOrder = this.joinOrder.filter((u) => u !== uid); this.joinOrder.push(uid);
-        if (!this.hostUid || this.hostSeat() < 0) this.hostUid = uid;
+        if (this.ownedNo && uid === this.ownerUid) this.hostUid = uid; // v124: the owner is always the host
+        else if (!this.hostUid || this.hostSeat() < 0) this.hostUid = uid;
       }
     }
     if (this.emptyTimer) { clearTimeout(this.emptyTimer); this.emptyTimer = null; }
@@ -611,7 +635,23 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     this.watch(m);
   }
 
+  // v124: a SOLD table never goes away - everybody is sent back to the lobby and the table is made fresh again
+  resetOwned(why: string) {
+    for (const t of [this.waitTimer, this.hostAwayTimer, this.closeTimer, this.emptyTimer, this.idleTimer, this.turnClock]) if (t) clearTimeout(t);
+    this.waitTimer = this.hostAwayTimer = this.closeTimer = this.emptyTimer = this.idleTimer = this.turnClock = null;
+    console.log(`[v124 TABLE RESET] Sold table ${this.ownedNo}: ${why}`);
+    this.releaseLocks();
+    try { this.broadcast("table_closed", { why }); } catch (e) {}
+    const go = this.clients.slice();
+    this.seats = [null, null, null, null]; this.joinOrder = []; this.hostUid = ""; this.welcomed = new Set<string>(); this.leavingOnPurpose = new Set<string>();
+    this.lastDeal = null; this.roundLog = []; this.gameStarted = false; this.phase = "idle"; this.turnSeat = -1; this.turnDeadline = 0;
+    this.hands = [[], [], [], []]; this.bids = [-1, -1, -1, -1]; this.tricksWon = [0, 0, 0, 0]; this.trick = []; this.playedCards = new Set<string>(); this.spadesBroken = false;
+    this.blind = ["", "", "", ""]; this.awayTurns = [0, 0, 0, 0]; this.handNo = 1; this.soloScore = [0, 0, 0, 0]; this.soloBags = [0, 0, 0, 0]; this.teamScore = [0, 0]; this.teamBags = [0, 0]; this.dealer = 0;
+    setTimeout(() => { for (const c of go) { try { c.leave(); } catch (e) {} } }, 1500); // the phones read "table_closed" first, then leave
+  }
+
   closeTable(why: string) {
+    if (this.ownedNo) { this.resetOwned(why); return; } // v124
     if (this.waitTimer) { clearTimeout(this.waitTimer); this.waitTimer = null; } // v122
     if (this.hostAwayTimer) { clearTimeout(this.hostAwayTimer); this.hostAwayTimer = null; }
     console.log(`[TABLE CLOSED] Room ${this.tableCode}: ${why}`);
@@ -623,6 +663,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   onDispose() {
     this.releaseLocks();
     if (TABLE_CODES.get(this.tableCode) === this.roomId) TABLE_CODES.delete(this.tableCode); // v19
+    if (this.ownedNo && OWNED_ROOMS.get(this.ownedNo) === this.roomId) OWNED_ROOMS.delete(this.ownedNo); // v124
     if (this.closeTimer) clearTimeout(this.closeTimer);
     if (this.emptyTimer) clearTimeout(this.emptyTimer);
     if (this.idleTimer) clearTimeout(this.idleTimer);
