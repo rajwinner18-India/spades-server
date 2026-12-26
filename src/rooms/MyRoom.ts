@@ -1,4 +1,4 @@
-// v126 (latest): DIAGNOSTIC - the log now says WHY a phone's connection closed (close code) and WHY it came back (why=...). Nothing else changed from v125.
+// v127 (latest): + "photos" (picture address of each chair goes to the table). Before: v126: DIAGNOSTIC - the log now says WHY a phone's connection closed (close code) and WHY it came back (why=...). Nothing else changed from v125.
 // v125: PHASE 1 JOIN CHECK - every join (also ordinary tables) now shows a real Firebase login and Google's real-game proof (App Check). The player id is taken from the login proof, never from the phone. Switch CHECK_MODE on Colyseus Cloud: off / watch (default, nobody refused, the log shows who WOULD be) / enforce. Names, picture addresses and coins sent by a phone are cleaned and limited. Everything else = v124.
 // v124: SOLD PRIVATE TABLES - a table can belong to a buyer (ownedNo). You can only sit down with a one-time ticket the server gave after a login check (owner = ENTER MY TABLE, friend = number + password, or an invite YES). A sold table never dissolves: when the match ends or everybody leaves it is reset and stays open. The owner is always the host. Everything else = v123.
 // v123: FASTER TURNS - the server clock now matches the phones: bid 10 s, first card of a trick 8 s, the other three cards 6 s (was 15 s for everything). The server only plays by itself when no phone is open, and it tells a returning player how much of the running turn is left. Everything else = v122.
@@ -169,7 +169,12 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   flagsRoster(): string {
     return this.seats.map((s) => (s && s.country ? s.country : "")).join("|");
   }
+  // v127: picture address of each chair, one per line (empty = no picture)
+  photosRoster(): string {
+    return this.seats.map((s) => (s && s.avatarUrl ? String(s.avatarUrl) : "")).join("\n");
+  }
   sendRoster() {
+    this.broadcast("photos", { c: this.photosRoster() });
     this.broadcast("flags", { c: this.flagsRoster() });
     this.broadcast("roster", { names: this.roster() });
     this.sendHost();
@@ -381,6 +386,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       stakeCoins: this.stakeCoins,
       names: this.roster(),
       flags: this.flagsRoster(), // v119
+      photos: this.photosRoster(), // v127
       liveHand: this.lastDeal && this.phase !== "idle" ? 1 : 0, // v120: is a hand running right now (idle = between hands)
       tableIdx: this.tableIdx, // v120
       friendTable: this.friendTable ? 1 : 0, // v121
