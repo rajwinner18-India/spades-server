@@ -1,10 +1,11 @@
-// PrivateTables v3 (new file) - SOLD PRIVATE TABLES: login check, long random table number, saved list, password, one-time join tickets.
+// PrivateTables v4 (PHASE 1: every join is checked - real Firebase login + Google's "real game from Google Play" proof (App Check), switch CHECK_MODE = off / watch / enforce, join-flood guard). v3 (new file) - SOLD PRIVATE TABLES: login check, long random table number, saved list, password, one-time join tickets.
 // The list of sold tables is saved in the online game's Firebase (Firestore collection "ownedTables"); nothing is kept only in memory,
 // so a server restart never loses a table you sold. Needs two secret settings on Colyseus Cloud: FIREBASE_SERVICE_ACCOUNT and ADMIN_KEY.
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { initializeApp, cert, getApps } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
+import { getAppCheck } from "firebase-admin/app-check";
 
 export interface TableRec {
   no: string;          // XXXX-XXXX-XXXX (12 random letters/numbers, about 60 bits - cannot be guessed)
@@ -185,3 +186,62 @@ setInterval(() => {
   for (const [k, e] of tickets) if (e.exp < now) tickets.delete(k);
   for (const [k, f] of fails) if (f.until < now && now - f.first > 20 * 60000) fails.delete(k);
 }, 60000).unref();
+
+
+// =====================================================================================================
+// v4  PHASE 1 - THE JOIN CHECK
+// CHECK_MODE (Colyseus Cloud > Environment variables):  off = no check | watch (default) = check + write to the log, nobody is refused
+//                                                      | enforce = a player without a real login AND a real-game proof is refused.
+// =====================================================================================================
+export type CheckMode = "off" | "watch" | "enforce";
+export function checkMode(): CheckMode {
+  const m = String(process.env.CHECK_MODE || "watch").trim().toLowerCase();
+  return m === "enforce" ? "enforce" : m === "off" ? "off" : "watch";
+}
+
+// Google's "this is the real game from Google Play" proof (App Check). true = real. Never throws.
+export async function verifyAppCheck(tok: any): Promise<boolean> {
+  try {
+    const t = String(tok || "");
+    if (t.length < 100 || t.length > 5000 || !ready()) return false;
+    const app = getApps()[0];
+    const r: any = await getAppCheck(app).verifyToken(t);
+    return !!(r && r.appId);
+  } catch (e) { return false; }
+}
+
+// join-flood guard: more than 40 tries a minute from one address is refused (a normal player needs 1 to 3)
+const JOIN_TRIES = new Map<string, number[]>();
+function tooManyTries(ip: string): boolean {
+  if (!ip) return false;
+  const now = Date.now();
+  const a = (JOIN_TRIES.get(ip) || []).filter((x) => now - x < 60000);
+  a.push(now); JOIN_TRIES.set(ip, a);
+  return a.length > 40;
+}
+setInterval(() => { const now = Date.now(); for (const [k, a] of JOIN_TRIES) { if (!a.length || now - a[a.length - 1] > 120000) JOIN_TRIES.delete(k); } }, 60000);
+
+// what the log counts (look for lines starting with [CHECK v4] in the Colyseus Cloud logs)
+export const CHECK_STATS = { total: 0, loginOk: 0, loginNo: 0, appOk: 0, appNo: 0, wouldBlock: 0, blocked: 0 };
+
+// Called for EVERY join. Returns the VERIFIED player id (taken from the login proof, never from the phone) or throws (enforce mode only).
+export async function checkJoin(options: any, ip: string, where: string): Promise<{ uid: string; verified: boolean; login: boolean; app: boolean }> {
+  const mode = checkMode();
+  if (mode === "off") return { uid: "", verified: false, login: false, app: false };
+  if (tooManyTries(ip)) { CHECK_STATS.blocked++; console.log(`[CHECK v4] ${where} TOO MANY TRIES from ${ip}`); throw new Error("TOO MANY TRIES"); }
+  const v = await verifyToken(options && options.idToken);
+  const hadApp = !!(options && options.appCheck && String(options.appCheck).length > 0);
+  const app = hadApp ? await verifyAppCheck(options.appCheck) : false;
+  CHECK_STATS.total++; v ? CHECK_STATS.loginOk++ : CHECK_STATS.loginNo++; app ? CHECK_STATS.appOk++ : CHECK_STATS.appNo++;
+  const ok = !!v && app;
+  console.log(`[CHECK v4] ${where} mode=${mode} login=${v ? "ok" : "NO"} realGame=${app ? "ok" : hadApp ? "INVALID" : "MISSING"} ip=${ip} | totals ${CHECK_STATS.total}: login ok ${CHECK_STATS.loginOk}/no ${CHECK_STATS.loginNo}, realGame ok ${CHECK_STATS.appOk}/no ${CHECK_STATS.appNo}`);
+  if (!ok) {
+    if (mode === "enforce") {
+      CHECK_STATS.blocked++;
+      throw new Error(!v ? "NOT ALLOWED" : hadApp ? "FAKE GAME" : "NEEDS CHECK");
+    }
+    CHECK_STATS.wouldBlock++;
+    console.log(`[CHECK v4] ${where} WOULD BE REFUSED in enforce mode (${CHECK_STATS.wouldBlock} so far)`);
+  }
+  return { uid: v ? v.uid : "", verified: ok, login: !!v, app };
+}
