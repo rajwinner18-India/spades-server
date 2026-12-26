@@ -1,3 +1,4 @@
+// v125: PHASE 1 JOIN CHECK - every join (also ordinary tables) now shows a real Firebase login and Google's real-game proof (App Check). The player id is taken from the login proof, never from the phone. Switch CHECK_MODE on Colyseus Cloud: off / watch (default, nobody refused, the log shows who WOULD be) / enforce. Names, picture addresses and coins sent by a phone are cleaned and limited. Everything else = v124.
 // v124: SOLD PRIVATE TABLES - a table can belong to a buyer (ownedNo). You can only sit down with a one-time ticket the server gave after a login check (owner = ENTER MY TABLE, friend = number + password, or an invite YES). A sold table never dissolves: when the match ends or everybody leaves it is reset and stays open. The owner is always the host. Everything else = v123.
 // v123: FASTER TURNS - the server clock now matches the phones: bid 10 s, first card of a trick 8 s, the other three cards 6 s (was 15 s for everything). The server only plays by itself when no phone is open, and it tells a returning player how much of the running turn is left. Everything else = v122.
 // v122: WAITING CLOCK - every friend table waits 15 minutes for players; the host can add 5 minutes (EXTEND); when the time is over before the game starts the table is dissolved (everyone is sent back, closing reason "waiting time over"). Everything else = v121.
@@ -18,7 +19,7 @@
 // v12: TABLE LOCK (Zynga rules). v7-v11: keep my seat, unique names, watch-only server copy of the hand.
 import { Room, Client, CloseCode } from "colyseus";
 import { MyRoomState } from "./schema/MyRoomState.js";
-import { OWNED_ROOMS, takeTicket, verifyToken } from "../PrivateTables.js"; // v124
+import { OWNED_ROOMS, takeTicket, verifyToken, checkJoin, checkMode } from "../PrivateTables.js"; // v124 + v125
 
 interface PlayerSeat {
   sessionId: string;
@@ -274,8 +275,10 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   }
 
   // v124: a sold table only lets in a player who holds a one-time ticket, or a returning player who proves his login
-  async onAuth(client: Client, options: any) {
-    if (!this.ownedNo) return true; // ordinary tables work exactly as before
+  async onAuth(client: Client, options: any, context?: any) {
+    const ip = String((context && (context.ip || (context.headers && (context.headers["x-forwarded-for"] || context.headers["x-real-ip"])))) || "").split(",")[0].trim();
+    const g = await checkJoin(options, ip, "table"); // v125: real login + real-game proof (refuses only in enforce mode)
+    if (!this.ownedNo) return g.verified || g.login ? { uid: g.uid } : true; // ordinary tables
     const t = takeTicket(options && options.ticket);
     if (t && t.roomId === this.roomId) return { uid: t.uid };
     const v = await verifyToken(options && options.idToken);
@@ -285,12 +288,15 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
 
   onJoin(client: Client, options: any) {
     let uid = String(options.uid || "") || "dev_" + client.sessionId; // every chair has an owner id
+    const verifiedUid = (client as any).auth && (client as any).auth.uid ? String((client as any).auth.uid) : "";
+    if (verifiedUid) uid = verifiedUid; // v125: the id comes from the login proof, never from the phone
+    else if (!this.ownedNo && checkMode() === "enforce") throw new Error("NOT ALLOWED");
     if (this.ownedNo) { // v124: on a sold table the id comes from the login check, never from the phone
       const au = (client as any).auth && (client as any).auth.uid;
       if (!au) throw new Error("NOT ALLOWED");
       uid = String(au);
     }
-    const playerName = String(options.name || `Player_${client.sessionId.substring(0, 4)}`);
+    const playerName = String(options.name || `Player_${client.sessionId.substring(0, 4)}`).replace(/[\u0000-\u001f\u007f<>]/g, "").trim().slice(0, 24) || `Player_${client.sessionId.substring(0, 4)}`; // v125: cleaned + limited
 
     // v19: identity = uid ONLY. Names are display text and are not unique (Google / email names can match).
     let assignedSeat = this.seats.findIndex((s) => s !== null && s.uid === uid);
@@ -324,7 +330,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       if (assignedSeat < 0) throw new Error("TABLE FULL"); // chairs kept for away players are never given away
       this.seats[assignedSeat] = {
         sessionId: client.sessionId, seatIndex: assignedSeat, name: playerName, isBot: false,
-        avatarUrl: options.avatarUrl || "", coins: Number(options.coins) || 10000, uid, away: false, rejoined: false, country: cleanCountry(options.country),
+        avatarUrl: /^https:\/\/[^\s<>"']{4,300}$/.test(String(options.avatarUrl || "")) ? String(options.avatarUrl) : "", coins: Math.min(1000000000, Math.max(0, Math.floor(Number(options.coins) || 0))) || 10000, /* v125: limited - PHASE 2 moves the coins into Firebase so the phone can no longer say how many it has */ uid, away: false, rejoined: false, country: cleanCountry(options.country),
       };
       console.log(`[PLAYER SEATED] ${playerName} -> Seat ${assignedSeat} (Session: ${client.sessionId}) in Room ${this.tableCode}`);
       if (this.friendTable) { // v121: the first player (the creator) is the host; later players are in join order

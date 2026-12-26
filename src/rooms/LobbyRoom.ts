@@ -1,9 +1,9 @@
-// LobbyRoom v2 (new file) - WHO IS ONLINE + TABLE INVITES. Every logged-in phone joins this room once.
+// LobbyRoom v3 (Phase 1: the join also needs Google's real-game proof when CHECK_MODE = enforce). v2 (new file) - WHO IS ONLINE + TABLE INVITES. Every logged-in phone joins this room once.
 // Only the owner of a sold table can see the list of free players and send an invite. A player can switch invites off.
 // An invite lives 30 seconds. YES = the server hands the player a one-time ticket for that table; NO / no answer = nothing happens.
 import { Room, Client, matchMaker } from "colyseus";
 import { randomBytes } from "node:crypto";
-import { verifyToken, getOwned, isActive, issueTicket, OWNED_ROOMS, TableRec } from "../PrivateTables.js";
+import { verifyToken, checkJoin, getOwned, isActive, issueTicket, OWNED_ROOMS, TableRec } from "../PrivateTables.js";
 
 interface Who { uid: string; name: string; country: string; busy: boolean; invitesOn: boolean; ownerUntil: number; ownerOk: boolean; sent: number[]; }
 interface Pending { id: string; from: string; to: string; no: string; timer: any; }
@@ -49,7 +49,9 @@ export class LobbyRoom extends Room {
   who = new Map<string, Who>();
   pending = new Map<string, Pending>();
 
-  async onAuth(client: Client, options: any) {
+  async onAuth(client: Client, options: any, context?: any) {
+    const ip = String((context && (context.ip || (context.headers && (context.headers["x-forwarded-for"] || context.headers["x-real-ip"])))) || "").split(",")[0].trim();
+    await checkJoin(options, ip, "lobby"); // v3 (Phase 1): real-game proof too (refuses only in enforce mode)
     const v = await verifyToken(options && options.idToken);
     if (!v) throw new Error("LOGIN REQUIRED");
     return { uid: v.uid };
