@@ -1,3 +1,4 @@
+// v126 (latest): DIAGNOSTIC - the log now says WHY a phone's connection closed (close code) and WHY it came back (why=...). Nothing else changed from v125.
 // v125: PHASE 1 JOIN CHECK - every join (also ordinary tables) now shows a real Firebase login and Google's real-game proof (App Check). The player id is taken from the login proof, never from the phone. Switch CHECK_MODE on Colyseus Cloud: off / watch (default, nobody refused, the log shows who WOULD be) / enforce. Names, picture addresses and coins sent by a phone are cleaned and limited. Everything else = v124.
 // v124: SOLD PRIVATE TABLES - a table can belong to a buyer (ownedNo). You can only sit down with a one-time ticket the server gave after a login check (owner = ENTER MY TABLE, friend = number + password, or an invite YES). A sold table never dissolves: when the match ends or everybody leaves it is reset and stays open. The owner is always the host. Everything else = v123.
 // v123: FASTER TURNS - the server clock now matches the phones: bid 10 s, first card of a trick 8 s, the other three cards 6 s (was 15 s for everything). The server only plays by itself when no phone is open, and it tells a returning player how much of the running turn is left. Everything else = v122.
@@ -322,7 +323,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       if (this.hostAwayTimer && seat.uid === this.hostUid) { clearTimeout(this.hostAwayTimer); this.hostAwayTimer = null; } // v121: the host is back
       if (this.ownedNo && uid === this.ownerUid && !this.gameStarted && this.hostUid !== uid) { this.hostUid = uid; this.sendHost("owner", String(seat.name || "Owner")); } // v124: the owner is always the host
       this.awayTurns[assignedSeat] = 0; // v117: he is back - the next time he leaves he gets 2 fresh full chances
-      console.log(`[PLAYER BACK] ${playerName} -> Seat ${assignedSeat} in Room ${this.tableCode}`);
+      console.log(`[PLAYER BACK] ${playerName} -> Seat ${assignedSeat} in Room ${this.tableCode} | why=${String((options && options.why) || "").slice(0, 40)}`);
       this.lastReturnAt = Date.now();
       console.log(`[v15 RETURN] live hand ${this.lastDeal ? "yes" : "NO"}, ${this.roundLog.length} moves to replay, phase ${this.phase}`);
     } else {
@@ -432,7 +433,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       p.away = true; p.left = true;
     } else {
       // call / app closed / network drop -> keep the chair, AI plays it
-      console.log(`[PLAYER AWAY] Seat ${seatIdx} (${p.name}) - chair kept, AI plays in room ${this.tableCode}`);
+      console.log(`[PLAYER AWAY] Seat ${seatIdx} (${p.name}) - chair kept, AI plays in room ${this.tableCode} | close code ${code}`);
       p.away = true;
       // v121: a host who is away for 60 s before the game starts hands the table to the next connected player (he can still come back as a guest)
       if (preStart && p.uid === this.hostUid) {
