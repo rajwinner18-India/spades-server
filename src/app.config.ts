@@ -1,4 +1,4 @@
-// app.config v5 (replaces src/app.config.ts) - same as before + SOLD PRIVATE TABLES: "lobby_room" (online list + invites) and the /table/... doors.
+// app.config v6 (latest): + POST /api/declaration (saves the BEFORE YOU PLAY acceptance). Before: app.config v5 (replaces src/app.config.ts) - same as before + SOLD PRIVATE TABLES: "lobby_room" (online list + invites) and the /table/... doors.
 import {
   defineServer,
   defineRoom,
@@ -17,7 +17,7 @@ import { MyRoom, TABLE_CODES } from "./rooms/MyRoom.js";
 import { LobbyRoom, ensureOwnedRoom, roomIsFull, roomInfo } from "./rooms/LobbyRoom.js";
 import {
   ready, verifyToken, getOwned, getByNo, isActive, normNo, setPassword, okPassword, newPassword, grantTable, findUserByEmail, okCustomNo, numberFree, changeNumber,
-  checkPassword, lockedLeftMs, lockKeys, issueTicket,
+  checkPassword, lockedLeftMs, lockKeys, issueTicket, saveDeclaration, DECLARATION_VERSION,
 } from "./PrivateTables.js";
 
 const ADMIN_FAILS = new Map<string, { n: number; until: number }>(); // wrong ADMIN_KEY tries per address
@@ -71,6 +71,20 @@ const server = defineServer({
         console.log("[/find] error: " + e);
         res.json({ found: false });
       }
+    });
+
+    // ================= v6: BEFORE YOU PLAY declaration =================
+    app.post("/api/declaration", json, async (req, res) => {
+      try {
+        if (!ready()) return bad(res, "OFF");
+        const b = req.body || {};
+        const v = await verifyToken(b.idToken); if (!v) return bad(res, "LOGIN");
+        if (String(b.version) !== DECLARATION_VERSION) return bad(res, "VERSION");
+        const ok = await saveDeclaration(v.uid, v.name, v.anon, { version: b.version, hash: b.hash, app: b.app, device: b.device, os: b.os, lang: b.lang, ip: ipOf(req), ua: String(req.headers["user-agent"] || "") });
+        if (!ok) return bad(res, "ERROR");
+        console.log("[DECLARATION] accepted by " + v.uid + " v" + DECLARATION_VERSION);
+        res.json({ ok: true });
+      } catch (e) { console.log("[/api/declaration] " + e); bad(res, "ERROR"); }
     });
 
     // ================= v2: SOLD PRIVATE TABLES =================
