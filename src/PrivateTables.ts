@@ -1,4 +1,4 @@
-// PrivateTables v4 (PHASE 1: every join is checked - real Firebase login + Google's "real game from Google Play" proof (App Check), switch CHECK_MODE = off / watch / enforce, join-flood guard). v3 (new file) - SOLD PRIVATE TABLES: login check, long random table number, saved list, password, one-time join tickets.
+// PrivateTables v5 (latest): + saveDeclaration (BEFORE YOU PLAY acceptance kept in Firestore, collection aiDeclarations). Before: PrivateTables v4 (PHASE 1: every join is checked - real Firebase login + Google's "real game from Google Play" proof (App Check), switch CHECK_MODE = off / watch / enforce, join-flood guard). v3 (new file) - SOLD PRIVATE TABLES: login check, long random table number, saved list, password, one-time join tickets.
 // The list of sold tables is saved in the online game's Firebase (Firestore collection "ownedTables"); nothing is kept only in memory,
 // so a server restart never loses a table you sold. Needs two secret settings on Colyseus Cloud: FIREBASE_SERVICE_ACCOUNT and ADMIN_KEY.
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
@@ -244,4 +244,27 @@ export async function checkJoin(options: any, ip: string, where: string): Promis
     console.log(`[CHECK v4] ${where} WOULD BE REFUSED in enforce mode (${CHECK_STATS.wouldBlock} so far)`);
   }
   return { uid: v ? v.uid : "", verified: ok, login: !!v, app };
+}
+
+// ================= v5: BEFORE YOU PLAY declaration (legal record) =================
+export const DECLARATION_VERSION = "1";
+export const DECLARATION_TEXT = "BEFORE YOU PLAY\n\n1. Computer players (AI) may sit at the table. They can play against you as opponents, and they can play as your partner.\n\n2. Computer players have names and pictures like real players.\n\n3. If you leave, close the app or lose your internet, your seat is kept and a computer player plays it so the game can finish. You can come back any time before the game ends.\n\n4. A computer player can lose a match on your behalf or as your partner.\n\n5. The result of the game stands, including hands played for you by a computer player.";
+// keeps who accepted what, when. aiDeclarations/{uid} = latest acceptance; aiDeclarations/{uid}/log/{auto} = every acceptance (never overwritten)
+export async function saveDeclaration(uid: string, name: string, anon: boolean, info: { version: any; hash: any; app: any; device: any; os: any; lang: any; ip: string; ua: string }): Promise<boolean> {
+  if (!ready() || !db) return false;
+  const crypto = await import("node:crypto");
+  const serverHash = crypto.createHash("sha256").update(DECLARATION_TEXT, "utf8").digest("hex");
+  const clip = (v: any, n: number) => String(v == null ? "" : v).slice(0, n);
+  const rec = {
+    uid, name: clip(name, 60), anon: !!anon,
+    version: DECLARATION_VERSION, clientVersion: clip(info.version, 10),
+    text: DECLARATION_TEXT, textSha256: serverHash, clientSha256: clip(info.hash, 80), textMatches: clip(info.hash, 80) === serverHash,
+    acceptedAtMs: Date.now(), acceptedAtIso: new Date().toISOString(),
+    app: clip(info.app, 30), device: clip(info.device, 80), os: clip(info.os, 80), lang: clip(info.lang, 30),
+    ip: clip(info.ip, 80), userAgent: clip(info.ua, 200),
+  };
+  const ref = db.collection("aiDeclarations").doc(uid);
+  await ref.set(rec);
+  await ref.collection("log").add(rec);
+  return true;
 }
