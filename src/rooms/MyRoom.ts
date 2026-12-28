@@ -1,3 +1,4 @@
+// v128 (latest): BLIND BID SCORE FIX - at the end of every hand the server tells all phones who played a blind bid / blind nil; the server keeps its OWN match score once it has scored a hand (it no longer takes the totals the dealing phone sends, which lacked other players\x27 blind doubling) and every new deal carries the server totals. Everything else = v127.
 // v127 (latest): + "photos" (picture address of each chair goes to the table). Before: v126: DIAGNOSTIC - the log now says WHY a phone's connection closed (close code) and WHY it came back (why=...). Nothing else changed from v125.
 // v125: PHASE 1 JOIN CHECK - every join (also ordinary tables) now shows a real Firebase login and Google's real-game proof (App Check). The player id is taken from the login proof, never from the phone. Switch CHECK_MODE on Colyseus Cloud: off / watch (default, nobody refused, the log shows who WOULD be) / enforce. Names, picture addresses and coins sent by a phone are cleaned and limited. Everything else = v124.
 // v124: SOLD PRIVATE TABLES - a table can belong to a buyer (ownedNo). You can only sit down with a one-time ticket the server gave after a login check (owner = ENTER MY TABLE, friend = number + password, or an invite YES). A sold table never dissolves: when the match ends or everybody leaves it is reset and stays open. The owner is always the host. Everything else = v123.
@@ -121,7 +122,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   turnDeadline = 0; // v20: real time (ms) when the current turn runs out - told to a returning phone so pausing never gives extra time
   spadesBroken = false;
   // the server's own match score (server seat order)
-  handNo = 1; soloScore = [0, 0, 0, 0]; soloBags = [0, 0, 0, 0]; teamScore = [0, 0]; teamBags = [0, 0];
+  scored = false; handNo = 1; soloScore = [0, 0, 0, 0]; soloBags = [0, 0, 0, 0]; teamScore = [0, 0]; teamBags = [0, 0];
   dealer = 0; partners = false; idleTimer: any = null;
 
   // v121: friend table (made with a 4-digit code) - who is the host, in what order the players joined, has the game started
@@ -481,7 +482,11 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       for (let i = 0; i < 52; i++) this.hands[(s + 1 + i) % 4].push(deck[i]);
       this.bids = [-1, -1, -1, -1]; this.blind = ["", "", "", ""]; this.tricksWon = [0, 0, 0, 0]; this.trick = []; this.spadesBroken = false;
       this.playedCards = new Set<string>(); // v118
-      this.dealer = s; this.readScores(String(m.v || "").split(";")[1]);
+      this.dealer = s;
+      { const ps = String(m.v || "").split(";")[1]; const ph = parseInt(String(ps || "").split(",")[0], 10);
+        if (this.scored && ph > 1) { m.v = seed + ";" + this.scoreState(); console.log("[v128 SCORES] Room " + this.tableCode + ": deal carries the server totals " + this.scoreState()); }
+        else { this.readScores(ps); this.scored = false; }
+      }
       if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
       this.phase = "bidding"; this.turnSeat = (s + 1) % 4;
       console.log(`[v11 DEAL] Room ${this.tableCode} dealer ${s} seed ${seed} - seat ${this.turnSeat} bids first`);
@@ -607,6 +612,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     return won >= bid ? [bid * 10 * m + (won - bid), won - bid] : [-bid * 10 * m, 0];
   }
   afterHand() {
+    try { this.broadcast("net", { k: "blinds", s: 0, v: this.blind.join(",") }); } catch (e) {} // v128: every phone learns who played blind this hand
     if (this.partners) {
       for (let t = 0; t < 2; t++) {
         const a = t, b = t + 2; let pts = 0, bags = 0;
@@ -625,6 +631,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
         if (this.soloBags[x] >= 10) { this.soloBags[x] -= 10; this.soloScore[x] -= 100; }
       }
     }
+    this.scored = true; // v128
     const best = Math.max(...(this.partners ? this.teamScore : this.soloScore));
     console.log(`[v17 SCORE] Room ${this.tableCode} hand ${this.handNo}: ${this.partners ? this.teamScore.join("/") : this.soloScore.join("/")} (target ${this.targetScore})`);
     const nobodyHere = !this.seats.some((x) => x && !x.away);
@@ -659,7 +666,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     this.seats = [null, null, null, null]; this.joinOrder = []; this.hostUid = ""; this.welcomed = new Set<string>(); this.leavingOnPurpose = new Set<string>();
     this.lastDeal = null; this.roundLog = []; this.gameStarted = false; this.phase = "idle"; this.turnSeat = -1; this.turnDeadline = 0;
     this.hands = [[], [], [], []]; this.bids = [-1, -1, -1, -1]; this.tricksWon = [0, 0, 0, 0]; this.trick = []; this.playedCards = new Set<string>(); this.spadesBroken = false;
-    this.blind = ["", "", "", ""]; this.awayTurns = [0, 0, 0, 0]; this.handNo = 1; this.soloScore = [0, 0, 0, 0]; this.soloBags = [0, 0, 0, 0]; this.teamScore = [0, 0]; this.teamBags = [0, 0]; this.dealer = 0;
+    this.blind = ["", "", "", ""]; this.awayTurns = [0, 0, 0, 0]; this.handNo = 1; this.soloScore = [0, 0, 0, 0]; this.soloBags = [0, 0, 0, 0]; this.teamScore = [0, 0]; this.teamBags = [0, 0]; this.dealer = 0; this.scored = false;
     setTimeout(() => { for (const c of go) { try { c.leave(); } catch (e) {} } }, 1500); // the phones read "table_closed" first, then leave
   }
 
