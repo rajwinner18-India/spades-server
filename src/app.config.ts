@@ -1,4 +1,5 @@
-// app.config v7 (latest): /api/declaration accepts every known text version (1 and 2). Before: v6: + POST /api/declaration (saves the BEFORE YOU PLAY acceptance). Before: app.config v5 (replaces src/app.config.ts) - same as before + SOLD PRIVATE TABLES: "lobby_room" (online list + invites) and the /table/... doors.
+// app.config v7 (latest): + POST /api/wallet/report and /api/wallet/statement (Wallet.ts - the server keeps every coin move of a player as a bank-style record). Before:
+// // app.config v6 (latest): + POST /api/declaration (saves the BEFORE YOU PLAY acceptance). Before: app.config v5 (replaces src/app.config.ts) - same as before + SOLD PRIVATE TABLES: "lobby_room" (online list + invites) and the /table/... doors.
 import {
   defineServer,
   defineRoom,
@@ -15,13 +16,15 @@ import express from "express";
  */
 import { MyRoom, TABLE_CODES } from "./rooms/MyRoom.js";
 import { LobbyRoom, ensureOwnedRoom, roomIsFull, roomInfo } from "./rooms/LobbyRoom.js";
+import { walletReport, walletStatement } from "./Wallet.js";
 import {
   ready, verifyToken, getOwned, getByNo, isActive, normNo, setPassword, okPassword, newPassword, grantTable, findUserByEmail, okCustomNo, numberFree, changeNumber,
-  checkPassword, lockedLeftMs, lockKeys, issueTicket, saveDeclaration, DECLARATION_TEXTS,
+  checkPassword, lockedLeftMs, lockKeys, issueTicket, saveDeclaration, DECLARATION_VERSION,
 } from "./PrivateTables.js";
 
 const ADMIN_FAILS = new Map<string, { n: number; until: number }>(); // wrong ADMIN_KEY tries per address
 const json = express.json({ limit: "4kb" });
+const jsonBig = express.json({ limit: "64kb" }); // v7: coin events (up to 50 at once)
 const bad = (res: any, err: string, extra: any = {}) => res.json({ ok: false, err, ...extra });
 const ipOf = (req: any) => String(req.headers["x-forwarded-for"] || req.ip || "").split(",")[0].trim();
 
@@ -79,12 +82,22 @@ const server = defineServer({
         if (!ready()) return bad(res, "OFF");
         const b = req.body || {};
         const v = await verifyToken(b.idToken); if (!v) return bad(res, "LOGIN");
-        if (!DECLARATION_TEXTS[String(b.version)]) return bad(res, "VERSION");
+        if (String(b.version) !== DECLARATION_VERSION) return bad(res, "VERSION");
         const ok = await saveDeclaration(v.uid, v.name, v.anon, { version: b.version, hash: b.hash, app: b.app, device: b.device, os: b.os, lang: b.lang, ip: ipOf(req), ua: String(req.headers["user-agent"] || "") });
         if (!ok) return bad(res, "ERROR");
-        console.log("[DECLARATION] accepted by " + v.uid + " v" + String(b.version));
+        console.log("[DECLARATION] accepted by " + v.uid + " v" + DECLARATION_VERSION);
         res.json({ ok: true });
       } catch (e) { console.log("[/api/declaration] " + e); bad(res, "ERROR"); }
+    });
+
+    // ================= v7: COIN RECORD (Phase 2, step A) =================
+    app.post("/api/wallet/report", jsonBig, async (req, res) => {
+      try { const r = await walletReport(req.body && req.body.idToken, req.body && req.body.events); res.json(r); }
+      catch (e) { console.log("[/api/wallet/report] " + e); bad(res, "ERROR"); }
+    });
+    app.post("/api/wallet/statement", json, async (req, res) => {
+      try { const r = await walletStatement(req.body && req.body.idToken, req.body && req.body.limit); res.json(r); }
+      catch (e) { console.log("[/api/wallet/statement] " + e); bad(res, "ERROR"); }
     });
 
     // ================= v2: SOLD PRIVATE TABLES =================
