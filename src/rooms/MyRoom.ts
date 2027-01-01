@@ -1,5 +1,6 @@
-// v128 (latest): BLIND BID SCORE FIX - at the end of every hand the server tells all phones who played a blind bid / blind nil; the server keeps its OWN match score once it has scored a hand (it no longer takes the totals the dealing phone sends, which lacked other players\x27 blind doubling) and every new deal carries the server totals. Everything else = v127.
-// v127 (latest): + "photos" (picture address of each chair goes to the table). Before: v126: DIAGNOSTIC - the log now says WHY a phone's connection closed (close code) and WHY it came back (why=...). Nothing else changed from v125.
+// v129 (latest): FULL ROUND HISTORY FOR A RETURNING PLAYER - the server now keeps one line for every finished hand (bid, tricks won, bid points, nil points, bags, penalty, round points, total of every player or team) and sends it to a player who comes back to his table (message "hist"), so his ROUND SCORES board shows the hands played by the AI in full, not only totals. Scoring itself is not changed at all. Needs phone SamServerLink v48 + PlayerHandFan v178.
+// v128: BLIND BID SCORE FIX - (1) at the end of every hand the server tells all phones who played a blind bid / blind nil (so every phone scores the double points the same way), (2) the server keeps its OWN match score once it has scored a hand and no longer takes the totals the dealing phone sends (that phone did not know the other players' blind bids, so the blind player lost the doubled points at the next deal), and (3) every new deal carries the server's totals to all phones. Everything else = v127.
+// v127 (latest): + "photos" (profile picture address of each chair is sent to the table, so players see each other's photos). Before: v126 ( DIAGNOSTIC - the log now says WHY a phone's connection closed (close code) and WHY it came back (why=...). Nothing else changed from v125.
 // v125: PHASE 1 JOIN CHECK - every join (also ordinary tables) now shows a real Firebase login and Google's real-game proof (App Check). The player id is taken from the login proof, never from the phone. Switch CHECK_MODE on Colyseus Cloud: off / watch (default, nobody refused, the log shows who WOULD be) / enforce. Names, picture addresses and coins sent by a phone are cleaned and limited. Everything else = v124.
 // v124: SOLD PRIVATE TABLES - a table can belong to a buyer (ownedNo). You can only sit down with a one-time ticket the server gave after a login check (owner = ENTER MY TABLE, friend = number + password, or an invite YES). A sold table never dissolves: when the match ends or everybody leaves it is reset and stays open. The owner is always the host. Everything else = v123.
 // v123: FASTER TURNS - the server clock now matches the phones: bid 10 s, first card of a trick 8 s, the other three cards 6 s (was 15 s for everything). The server only plays by itself when no phone is open, and it tells a returning player how much of the running turn is left. Everything else = v122.
@@ -105,6 +106,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
 
   lastDeal: any = null;
   roundLog: any[] = [];
+  roundHist: string[] = []; // v129: one line per finished hand (bid, won, points of every player) - sent to a player who comes back, so his ROUND SCORES board shows the hands he missed in full
   lastReturnAt = 0;
   blind: string[] = ["", "", "", ""]; // "" = normal, "N" = blind nil, number = blind bid
   welcomed = new Set<string>();       // v19: sessions that already received their welcome
@@ -170,7 +172,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   flagsRoster(): string {
     return this.seats.map((s) => (s && s.country ? s.country : "")).join("|");
   }
-  // v127: picture address of each chair, one per line (empty = no picture)
+  // v127: "https://...\n\n\nhttps://..." - picture address of each chair (empty = no picture)
   photosRoster(): string {
     return this.seats.map((s) => (s && s.avatarUrl ? String(s.avatarUrl) : "")).join("\n");
   }
@@ -404,6 +406,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     // hand already running -> the AI keeps this chair until the next deal, then he plays his own cards
     if (this.lastDeal && !this.closeTimer) this.broadcast("net", { k: "dl", s: idx, v: rejoined ? "2" : "1" });
     // returning player -> replay the live hand to HIM only
+    if (rejoined && this.roundHist.length > 0 && !this.closeTimer) { try { client.send("replay", { k: "hist", s: 0, v: this.roundHist.join("|") }); } catch (e) {} } // v129: the hands he missed, in full
     if (rejoined && this.lastDeal && !this.closeTimer) {
       client.send("replay", this.lastDeal);
       for (const m of this.roundLog) if (m !== this.lastDeal) client.send("replay", m);
@@ -483,8 +486,9 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       this.bids = [-1, -1, -1, -1]; this.blind = ["", "", "", ""]; this.tricksWon = [0, 0, 0, 0]; this.trick = []; this.spadesBroken = false;
       this.playedCards = new Set<string>(); // v118
       this.dealer = s;
-      { const ps = String(m.v || "").split(";")[1]; const ph = parseInt(String(ps || "").split(",")[0], 10);
-        if (this.scored && ph > 1) { m.v = seed + ";" + this.scoreState(); console.log("[v128 SCORES] Room " + this.tableCode + ": deal carries the server totals " + this.scoreState()); }
+      { // v128: once the server has scored a hand it keeps its own totals (it knows every blind bid); a phone only sets them at the start of a match / after a restart
+        const ps = String(m.v || "").split(";")[1]; const ph = parseInt(String(ps || "").split(",")[0], 10);
+        if (this.scored && ph > 1) { m.v = seed + ";" + this.scoreState(); console.log(`[v128 SCORES] Room ${this.tableCode}: deal carries the server totals ${this.scoreState()}`); }
         else { this.readScores(ps); this.scored = false; }
       }
       if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
@@ -612,25 +616,36 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     return won >= bid ? [bid * 10 * m + (won - bid), won - bid] : [-bid * 10 * m, 0];
   }
   afterHand() {
-    try { this.broadcast("net", { k: "blinds", s: 0, v: this.blind.join(",") }); } catch (e) {} // v128: every phone learns who played blind this hand
+    try { this.broadcast("net", { k: "blinds", s: 0, v: this.blind.join(",") }); } catch (e) {} // v128: every phone learns who played blind this hand (needed to score it the same way)
+    const histUnits: string[] = []; // v129
     if (this.partners) {
       for (let t = 0; t < 2; t++) {
         const a = t, b = t + 2; let pts = 0, bags = 0;
-        for (const x of [a, b]) if (this.bids[x] === 0) { const r = this.scoreOne(0, this.tricksWon[x], this.blind[x] === "N"); pts += r[0]; bags += r[1]; }
+        const before = this.teamScore[t]; let nilP = 0, cpP = 0, rolled = 0; // v129
+        for (const x of [a, b]) if (this.bids[x] === 0) { const r = this.scoreOne(0, this.tricksWon[x], this.blind[x] === "N"); pts += r[0]; bags += r[1]; nilP += r[0]; }
         const tb = (this.bids[a] > 0 ? this.bids[a] : 0) + (this.bids[b] > 0 ? this.bids[b] : 0);
         const tw = (this.bids[a] > 0 ? this.tricksWon[a] : 0) + (this.bids[b] > 0 ? this.tricksWon[b] : 0);
         const tblind = (this.bids[a] > 0 && this.blind[a] !== "" && this.blind[a] !== "N") || (this.bids[b] > 0 && this.blind[b] !== "" && this.blind[b] !== "N");
-        if (tb > 0) { const r = this.scoreOne(tb, tw, tblind); pts += r[0]; bags += r[1]; }
+        if (tb > 0) { const r = this.scoreOne(tb, tw, tblind); pts += r[0]; bags += r[1]; cpP = r[0] - r[1]; }
         this.teamScore[t] += pts; this.teamBags[t] += bags;
-        if (this.teamBags[t] >= 10) { this.teamBags[t] -= 10; this.teamScore[t] -= 100; }
+        if (this.teamBags[t] >= 10) { this.teamBags[t] -= 10; this.teamScore[t] -= 100; rolled = -100; }
+        histUnits.push([tb, tw, cpP, nilP, bags, rolled, this.teamScore[t] - before, this.teamScore[t], this.teamBags[t]].join(",")); // v129
       }
     } else {
       for (let x = 0; x < 4; x++) {
-        const r = this.scoreOne(Math.max(0, this.bids[x]), this.tricksWon[x], this.blind[x] !== "");
+        const before = this.soloScore[x]; let rolled = 0; // v129
+        const bidX = Math.max(0, this.bids[x]);
+        const r = this.scoreOne(bidX, this.tricksWon[x], this.blind[x] !== "");
         this.soloScore[x] += r[0]; this.soloBags[x] += r[1];
-        if (this.soloBags[x] >= 10) { this.soloBags[x] -= 10; this.soloScore[x] -= 100; }
+        if (this.soloBags[x] >= 10) { this.soloBags[x] -= 10; this.soloScore[x] -= 100; rolled = -100; }
+        histUnits.push([bidX, this.tricksWon[x], bidX === 0 ? 0 : r[0] - r[1], bidX === 0 ? r[0] : 0, r[1], rolled, this.soloScore[x] - before, this.soloScore[x], this.soloBags[x]].join(",")); // v129
       }
     }
+    try { // v129: remember this hand in full (never allowed to disturb the game)
+      if (this.handNo <= 1) this.roundHist = [];
+      this.roundHist.push(this.handNo + "/" + (this.partners ? "P" : "S") + "/" + histUnits.join(";"));
+      if (this.roundHist.length > 60) this.roundHist.shift();
+    } catch (e) {}
     this.scored = true; // v128
     const best = Math.max(...(this.partners ? this.teamScore : this.soloScore));
     console.log(`[v17 SCORE] Room ${this.tableCode} hand ${this.handNo}: ${this.partners ? this.teamScore.join("/") : this.soloScore.join("/")} (target ${this.targetScore})`);
@@ -666,7 +681,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     this.seats = [null, null, null, null]; this.joinOrder = []; this.hostUid = ""; this.welcomed = new Set<string>(); this.leavingOnPurpose = new Set<string>();
     this.lastDeal = null; this.roundLog = []; this.gameStarted = false; this.phase = "idle"; this.turnSeat = -1; this.turnDeadline = 0;
     this.hands = [[], [], [], []]; this.bids = [-1, -1, -1, -1]; this.tricksWon = [0, 0, 0, 0]; this.trick = []; this.playedCards = new Set<string>(); this.spadesBroken = false;
-    this.blind = ["", "", "", ""]; this.awayTurns = [0, 0, 0, 0]; this.handNo = 1; this.soloScore = [0, 0, 0, 0]; this.soloBags = [0, 0, 0, 0]; this.teamScore = [0, 0]; this.teamBags = [0, 0]; this.dealer = 0; this.scored = false;
+    this.blind = ["", "", "", ""]; this.awayTurns = [0, 0, 0, 0]; this.roundHist = []; this.handNo = 1; this.soloScore = [0, 0, 0, 0]; this.soloBags = [0, 0, 0, 0]; this.teamScore = [0, 0]; this.teamBags = [0, 0]; this.dealer = 0; this.scored = false;
     setTimeout(() => { for (const c of go) { try { c.leave(); } catch (e) {} } }, 1500); // the phones read "table_closed" first, then leave
   }
 
