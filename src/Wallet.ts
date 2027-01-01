@@ -48,7 +48,7 @@ export async function walletStatement(idToken: any, limit: any): Promise<any> {
   if (!ready()) return { ok: false, err: "OFF" };
   const who = await verifyToken(idToken); if (!who) return { ok: false, err: "LOGIN" };
   if (tooMany(who.uid)) return { ok: false, err: "SLOW" };
-  const n = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
+  const n = Math.max(1, Math.min(1000, Math.floor(Number(limit) || 50)));
   const db = getFirestore(); const wref = db.collection("wallets").doc(who.uid);
   const q = await wref.collection("ledger").orderBy("ts", "desc").limit(n).get();
   const entries = q.docs.map((d: any) => { const x = d.data(); return { ts: x.ts, kind: x.kind, amount: x.amount, before: x.before, after: x.after }; });
