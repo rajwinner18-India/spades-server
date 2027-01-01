@@ -1,4 +1,4 @@
-// v129 (latest): FULL ROUND HISTORY FOR A RETURNING PLAYER - the server now keeps one line for every finished hand (bid, tricks won, bid points, nil points, bags, penalty, round points, total of every player or team) and sends it to a player who comes back to his table (message "hist"), so his ROUND SCORES board shows the hands played by the AI in full, not only totals. Scoring itself is not changed at all. Needs phone SamServerLink v48 + PlayerHandFan v178.
+// v130 (latest): when the first hand is dealt the real players are saved in each other's player directory (Friends.ts). Before: v129 (latest): FULL ROUND HISTORY FOR A RETURNING PLAYER - the server now keeps one line for every finished hand (bid, tricks won, bid points, nil points, bags, penalty, round points, total of every player or team) and sends it to a player who comes back to his table (message "hist"), so his ROUND SCORES board shows the hands played by the AI in full, not only totals. Scoring itself is not changed at all. Needs phone SamServerLink v48 + PlayerHandFan v178.
 // v128: BLIND BID SCORE FIX - (1) at the end of every hand the server tells all phones who played a blind bid / blind nil (so every phone scores the double points the same way), (2) the server keeps its OWN match score once it has scored a hand and no longer takes the totals the dealing phone sends (that phone did not know the other players' blind bids, so the blind player lost the doubled points at the next deal), and (3) every new deal carries the server's totals to all phones. Everything else = v127.
 // v127 (latest): + "photos" (profile picture address of each chair is sent to the table, so players see each other's photos). Before: v126 ( DIAGNOSTIC - the log now says WHY a phone's connection closed (close code) and WHY it came back (why=...). Nothing else changed from v125.
 // v125: PHASE 1 JOIN CHECK - every join (also ordinary tables) now shows a real Firebase login and Google's real-game proof (App Check). The player id is taken from the login proof, never from the phone. Switch CHECK_MODE on Colyseus Cloud: off / watch (default, nobody refused, the log shows who WOULD be) / enforce. Names, picture addresses and coins sent by a phone are cleaned and limited. Everything else = v124.
@@ -23,6 +23,7 @@
 import { Room, Client, CloseCode } from "colyseus";
 import { MyRoomState } from "./schema/MyRoomState.js";
 import { OWNED_ROOMS, takeTicket, verifyToken, checkJoin, checkMode } from "../PrivateTables.js"; // v124 + v125
+import { recordPlayedTogether } from "../Friends.js"; // v130
 
 interface PlayerSeat {
   sessionId: string;
@@ -243,7 +244,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
           return;
         }
         this.lastDeal = message; this.roundLog = [];
-        if (!this.gameStarted) { this.gameStarted = true; if (this.waitTimer) { clearTimeout(this.waitTimer); this.waitTimer = null; } this.sendWait(); } // v121 / v122: the game began - no more waiting clock
+        if (!this.gameStarted) { this.gameStarted = true; if (this.waitTimer) { clearTimeout(this.waitTimer); this.waitTimer = null; } this.sendWait(); recordPlayedTogether(this.seats.filter((x) => x !== null && !x.isBot && !x.left).map((x: any) => ({ uid: x.uid, name: x.name, country: x.country }))); } // v121 / v122: the game began - no more waiting clock
         if (this.closeTimer) return; // match finished - no new game on this table
       }
       // v118: a card that was ALREADY played in this hand and arrives again (a returning phone sending it twice) is dropped:
