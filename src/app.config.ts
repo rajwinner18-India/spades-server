@@ -1,4 +1,4 @@
-// app.config v7 (latest): + POST /api/wallet/report and /api/wallet/statement (Wallet.ts - the server keeps every coin move of a player as a bank-style record). Before:
+// app.config v8 (latest): + /api/friends/list and /api/friends/edit (Friends.ts - player directory). Before: // app.config v7 (latest): + POST /api/wallet/report and /api/wallet/statement (Wallet.ts - the server keeps every coin move of a player as a bank-style record). Before:
 // // app.config v6 (latest): + POST /api/declaration (saves the BEFORE YOU PLAY acceptance). Before: app.config v5 (replaces src/app.config.ts) - same as before + SOLD PRIVATE TABLES: "lobby_room" (online list + invites) and the /table/... doors.
 import {
   defineServer,
@@ -17,6 +17,7 @@ import express from "express";
 import { MyRoom, TABLE_CODES } from "./rooms/MyRoom.js";
 import { LobbyRoom, ensureOwnedRoom, roomIsFull, roomInfo } from "./rooms/LobbyRoom.js";
 import { walletReport, walletStatement } from "./Wallet.js";
+import { friendsList, friendsEdit } from "./Friends.js";
 import {
   ready, verifyToken, getOwned, getByNo, isActive, normNo, setPassword, okPassword, newPassword, grantTable, findUserByEmail, okCustomNo, numberFree, changeNumber,
   checkPassword, lockedLeftMs, lockKeys, issueTicket, saveDeclaration, DECLARATION_VERSION,
@@ -98,6 +99,16 @@ const server = defineServer({
     app.post("/api/wallet/statement", json, async (req, res) => {
       try { const r = await walletStatement(req.body && req.body.idToken, req.body && req.body.limit); res.json(r); }
       catch (e) { console.log("[/api/wallet/statement] " + e); bad(res, "ERROR"); }
+    });
+
+    // ================= v8: PLAYER DIRECTORY (people you played with) =================
+    app.post("/api/friends/list", json, async (req, res) => {
+      try { res.json(await friendsList(req.body && req.body.idToken)); }
+      catch (e) { console.log("[/api/friends/list] " + e); bad(res, "ERROR"); }
+    });
+    app.post("/api/friends/edit", json, async (req, res) => {
+      try { res.json(await friendsEdit(req.body && req.body.idToken, req.body && req.body.id, req.body && req.body.action)); }
+      catch (e) { console.log("[/api/friends/edit] " + e); bad(res, "ERROR"); }
     });
 
     // ================= v2: SOLD PRIVATE TABLES =================
