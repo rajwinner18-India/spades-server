@@ -1,3 +1,4 @@
+// v133 (latest): (1) the 'AI plays your chair' message (dl) is sent only while a hand is RUNNING - before, a phone that reconnected between two rounds was marked as 'AI holds this chair' and the next round's bid could be made by the AI; (2) every move message (bid, card, take-over request/grant) is logged with who sent it and the seconds since the previous move, so an automatic bid can be traced. Before: v130 (latest).
 // v130 (latest): when the first hand is dealt the real players are saved in each other's player directory (Friends.ts). Before: v129 (latest): FULL ROUND HISTORY FOR A RETURNING PLAYER - the server now keeps one line for every finished hand (bid, tricks won, bid points, nil points, bags, penalty, round points, total of every player or team) and sends it to a player who comes back to his table (message "hist"), so his ROUND SCORES board shows the hands played by the AI in full, not only totals. Scoring itself is not changed at all. Needs phone SamServerLink v48 + PlayerHandFan v178.
 // v128: BLIND BID SCORE FIX - (1) at the end of every hand the server tells all phones who played a blind bid / blind nil (so every phone scores the double points the same way), (2) the server keeps its OWN match score once it has scored a hand and no longer takes the totals the dealing phone sends (that phone did not know the other players' blind bids, so the blind player lost the doubled points at the next deal), and (3) every new deal carries the server's totals to all phones. Everything else = v127.
 // v127 (latest): + "photos" (profile picture address of each chair is sent to the table, so players see each other's photos). Before: v126 ( DIAGNOSTIC - the log now says WHY a phone's connection closed (close code) and WHY it came back (why=...). Nothing else changed from v125.
@@ -109,6 +110,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
   roundLog: any[] = [];
   roundHist: string[] = []; // v129: one line per finished hand (bid, won, points of every player) - sent to a player who comes back, so his ROUND SCORES board shows the hands he missed in full
   lastReturnAt = 0;
+  lastNetAt = 0; // v133: time of the previous move message (for the move log)
   blind: string[] = ["", "", "", ""]; // "" = normal, "N" = blind nil, number = blind bid
   welcomed = new Set<string>();       // v19: sessions that already received their welcome
 
@@ -249,6 +251,15 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
       }
       // v118: a card that was ALREADY played in this hand and arrives again (a returning phone sending it twice) is dropped:
       // it is not saved, not counted in the trick and not sent to the other phones, so nobody sees different centre cards.
+      if (message && (message.k === "bid" || message.k === "card" || message.k === "tq" || message.k === "tk")) { // v133: move log
+        try {
+          const sender = this.seats.findIndex((s) => s && s.sessionId === client.sessionId);
+          const gap = this.lastNetAt ? ((Date.now() - this.lastNetAt) / 1000).toFixed(1) + "s after previous move" : "first move";
+          const who = sender === Number(message.s) ? "own phone" : (sender < 0 ? "unknown phone" : "seat " + sender + "'s phone (AI for this chair)");
+          console.log(`[v133 MOVE] Room ${this.tableCode}: ${message.k} seat ${message.s} = ${message.v} | from ${who} | ${gap}`);
+        } catch (e) {}
+        this.lastNetAt = Date.now();
+      }
       let doubleCard = false;
       try { doubleCard = this.watch(message) === false; } catch (e) { console.log(`[v11 WATCH] skipped: ${e}`); } // never breaks the relay
       if (doubleCard) { console.log(`[v118 DOUBLE CARD] Room ${this.tableCode}: card ${message.v} for seat ${message.s} was already played - dropped`); return; }
@@ -405,7 +416,7 @@ export class MyRoom extends Room<{ state: MyRoomState }> {
     });
 
     // hand already running -> the AI keeps this chair until the next deal, then he plays his own cards
-    if (this.lastDeal && !this.closeTimer) this.broadcast("net", { k: "dl", s: idx, v: rejoined ? "2" : "1" });
+    if (this.lastDeal && !this.closeTimer && this.phase !== "idle") this.broadcast("net", { k: "dl", s: idx, v: rejoined ? "2" : "1" });
     // returning player -> replay the live hand to HIM only
     if (rejoined && this.roundHist.length > 0 && !this.closeTimer) { try { client.send("replay", { k: "hist", s: 0, v: this.roundHist.join("|") }); } catch (e) {} } // v129: the hands he missed, in full
     if (rejoined && this.lastDeal && !this.closeTimer) {
